@@ -1,7 +1,8 @@
 //! A connection to a Moebius collaboration server (`node server.js --file=... --server_port=...`).
 //!
-//! A background thread does the WebSocket work: connecting, TCP keep-alive and a ping every 30 seconds (so
-//! routers don't drop a quiet connection while you're in another app), reading and writing. Everything else
+//! A background thread does the WebSocket work: connecting, TCP keep-alive with Chromium's timing (so routers
+//! don't drop a quiet connection while you're in another app), reading and writing. No WebSocket pings: some
+//! servers drop the connection on them, and MoebiusXBIN (Chromium) doesn't send any either. Everything else
 //! (the Moebius protocol, idle/away status) runs on the GTK main thread.
 
 use gtk::glib;
@@ -11,7 +12,7 @@ use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use textmode::protocol::{self, Action, Message};
 use textmode::TextDocument;
 
@@ -290,11 +291,11 @@ fn run(address: Address, out_rx: mpsc::Receiver<Outgoing>, net: async_channel::S
     let Some(stream) = stream else {
         return fail(last_error.map_or("The server name couldn't be found.".into(), |e| describe_io(&e)));
     };
-    // TCP keep-alive, like Chromium (MoebiusXBIN) uses.
+    // TCP keep-alive with Chromium's (MoebiusXBIN's) timing: first probe after 45 seconds of silence.
     let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(10))
-        .with_retries(6);
+        .with_time(Duration::from_secs(45))
+        .with_interval(Duration::from_secs(45))
+        .with_retries(8);
     let _ = socket2::SockRef::from(&stream).set_tcp_keepalive(&keepalive);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
@@ -319,7 +320,6 @@ fn run(address: Address, out_rx: mpsc::Receiver<Outgoing>, net: async_channel::S
         return;
     }
     let _ = ws.get_mut().set_read_timeout(Some(Duration::from_millis(30)));
-    let mut last_ping = Instant::now();
     loop {
         loop {
             match out_rx.try_recv() {
@@ -336,14 +336,6 @@ fn run(address: Address, out_rx: mpsc::Receiver<Outgoing>, net: async_channel::S
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
-        }
-        if last_ping.elapsed() >= Duration::from_secs(30) {
-            // The server answers pings by itself, so the connection is never silent.
-            if ws.send(tungstenite::Message::Ping(Vec::new())).is_err() {
-                let _ = net.send_blocking(Net::Closed);
-                return;
-            }
-            last_ping = Instant::now();
         }
         match ws.read() {
             Ok(tungstenite::Message::Text(text)) => {

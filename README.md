@@ -48,7 +48,7 @@ Everything from the Mac version is here; the shortcuts use Ctrl where the Mac us
 - **Colour bar**: click = foreground, right-click (or Ctrl-click) = background.
 - **Servers**: address, port and password, as in MoebiusXBIN (`host:port/path` works too). Your name and group are
   the author and group in Settings. A chat window opens with the drawing; other people's cursors show with their
-  names. The connection is kept alive in the background (TCP keep-alive and pings); if it's lost anyway, the window
+  names. The connection is kept alive in the background (TCP keep-alive, with the same timing as MoebiusXBIN); if it's lost anyway, the window
   offers to reconnect.
 - **Settings** are kept in `~/.config/ammoebius/settings.json`.
 - **About text**: `ammoebius/src/about.rs`.
