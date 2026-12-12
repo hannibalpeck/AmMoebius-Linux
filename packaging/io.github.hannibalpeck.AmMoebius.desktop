@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AmMoebius
+GenericName=Text Art Editor
+Comment=ANSI, XBin and Amiga ASCII editor
+Exec=ammoebius %F
+Icon=io.github.hannibalpeck.AmMoebius
+Terminal=false
+Categories=Graphics;2DGraphics;GTK;
+Keywords=ansi;ascii;xbin;amiga;moebius;bbs;
+StartupWMClass=ammoebius

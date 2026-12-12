@@ -1,0 +1,16 @@
+[package]
+name = "ammoebius"
+description = "AmMoebius: an ANSI, XBin and Amiga ASCII editor (Linux, GTK4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+textmode = { path = "../textmode" }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_6"] }
+serde_json = "1"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+socket2 = { version = "0.5", features = ["all"] }
+async-channel = "2"
+pangocairo = "0.20"
+unicode-normalization = "0.1"
