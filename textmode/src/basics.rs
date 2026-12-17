@@ -1,6 +1,17 @@
 use std::fmt;
 
-/// One character cell: a byte code plus foreground and background palette indexes.
+/// Text styles drawn the way the Amiga console draws them (bit flags). Only ANSI files can store them.
+pub mod style {
+    /// Drawn twice, one pixel apart (thicker).
+    pub const BOLD: u8 = 1;
+    /// Slanted to the right.
+    pub const ITALIC: u8 = 2;
+    /// A line on the bottom pixel row.
+    pub const UNDERLINE: u8 = 4;
+}
+
+/// One character cell: a byte code plus foreground and background palette indexes, and `style`
+/// (bold / italic / underline bits, see `style`).
 /// Indexes 0-15 are the standard colours in EGA/BIN order (0 black, 1 blue, 2 green, 3 cyan, 4 red...).
 /// ANSI files with 24-bit colour can add palette entries above 15.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -8,23 +19,28 @@ pub struct Cell {
     pub code: u8,
     pub fg: u32,
     pub bg: u32,
+    pub style: u8,
 }
 
 impl Cell {
-    pub const BLANK: Cell = Cell { code: 32, fg: 7, bg: 0 };
+    pub const BLANK: Cell = Cell { code: 32, fg: 7, bg: 0, style: 0 };
 
     pub const fn new(code: u8, fg: u32, bg: u32) -> Cell {
-        Cell { code, fg, bg }
+        Cell { code, fg, bg, style: 0 }
+    }
+
+    pub const fn styled(code: u8, fg: u32, bg: u32, style: u8) -> Cell {
+        Cell { code, fg, bg, style }
     }
 
     /// A character in the default colours (light grey on black).
     pub const fn ch(code: u8) -> Cell {
-        Cell { code, fg: 7, bg: 0 }
+        Cell { code, fg: 7, bg: 0, style: 0 }
     }
 
-    /// True for a space or NUL on a black background.
+    /// True for a space or NUL on a black background, without an underline.
     pub fn is_blank(&self) -> bool {
-        (self.code == 32 || self.code == 0) && self.bg == 0
+        (self.code == 32 || self.code == 0) && self.bg == 0 && self.style & style::UNDERLINE == 0
     }
 }
 

@@ -32,7 +32,7 @@ impl DeadKey {
     }
 
     /// What the dead key gives on its own (followed by Space).
-    fn spacing(self) -> char {
+    pub fn spacing(self) -> char {
         match self {
             DeadKey::Acute => '\u{B4}',
             DeadKey::Grave => '`',

@@ -30,6 +30,8 @@ pub struct App {
     editors: RefCell<Vec<Rc<Editor>>>,
     active: RefCell<Weak<Editor>>,
     insert_mode: Cell<bool>,
+    /// Bold / italic / underline for typing (textmode::style bits), shared by all windows.
+    typing_style: Cell<u8>,
     tools: RefCell<Option<Rc<Tools>>>,
     pending: RefCell<Vec<Rc<Connection>>>,
 }
@@ -42,6 +44,7 @@ pub fn run() -> glib::ExitCode {
         editors: RefCell::new(Vec::new()),
         active: RefCell::new(Weak::new()),
         insert_mode: Cell::new(false),
+        typing_style: Cell::new(0),
         tools: RefCell::new(None),
         pending: RefCell::new(Vec::new()),
     });
@@ -133,7 +136,6 @@ impl App {
             ("win.close", &["<Control>w"]),
             ("win.save", &["<Control>s"]),
             ("win.save-as", &["<Control><Shift>s"]),
-            ("win.export-amiga", &["<Control><Alt>e"]),
             ("win.undo", &["<Control>z"]),
             ("win.redo", &["<Control><Shift>z", "<Control>y"]),
             ("win.cut", &["<Control>x"]),
@@ -142,7 +144,7 @@ impl App {
             ("win.select-all", &["<Control>a"]),
             ("win.insert-row", &["<Control>Up"]),
             ("win.delete-row", &["<Control>Down"]),
-            ("win.center-line", &["<Control>e"]),
+            ("win.center", &["<Control>e"]),
             ("win.canvas-size", &["<Control><Alt>r"]),
             ("win.sauce", &["<Control>i"]),
             ("win.zoom-in", &["<Control>equal", "<Control>plus", "<Control>KP_Add"]),
@@ -194,7 +196,19 @@ impl App {
         }
     }
 
-    /// Amiga Mode: black is shown as Workbench 3.1 blue. Only how drawings look, not the files.
+    /// Bold / italic / underline for typing. Not used on a server (the protocol has no room for them).
+    pub fn typing_style(&self) -> u8 {
+        self.typing_style.get()
+    }
+
+    pub fn set_typing_style(&self, value: u8) {
+        self.typing_style.set(value);
+        if let Some(t) = self.tools.borrow().as_ref() {
+            t.sync();
+        }
+    }
+
+    /// Amiga Mode: the drawing is shown as black text on Workbench 3.1 blue. Only how drawings look, not the files.
     pub fn amiga_mode(&self) -> bool {
         self.settings.borrow().amiga_mode
     }
@@ -405,7 +419,6 @@ fn menubar() -> gio::Menu {
         ("Save", "win.save"),
         ("Save As\u{2026}", "win.save-as"),
         ("Save Without SAUCE\u{2026}", "win.save-without-sauce"),
-        ("Export As Amiga ASCII\u{2026}", "win.export-amiga"),
     ]));
     file.append_section(None, &section(&[("Close", "win.close"), ("Quit", "app.quit")]));
 
@@ -422,7 +435,7 @@ fn menubar() -> gio::Menu {
         ("Insert Mode", "app.insert-mode"),
         ("Insert Row", "win.insert-row"),
         ("Delete Row", "win.delete-row"),
-        ("Center Line", "win.center-line"),
+        ("Center", "win.center"),
     ]));
     edit.append_section(None, &section(&[("Amiga Keyboard (right Alt = Amiga Alt)", "app.amiga-keyboard"), ("Settings\u{2026}", "app.settings")]));
 

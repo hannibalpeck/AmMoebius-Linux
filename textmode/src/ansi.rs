@@ -1,6 +1,6 @@
 //! ANSI art reader and writer, ported from Moebius (app/libtextmode/ansi.js) via AmMoebius's Swift version.
 
-use crate::basics::{ega_to_ansi, Cell, Rgb, EGA};
+use crate::basics::{ega_to_ansi, style, Cell, Rgb, EGA};
 use crate::document::{SauceInfo, TextDocument};
 use crate::font::FontLibrary;
 use crate::sauce::{SauceDataType, SauceRecord};
@@ -114,6 +114,10 @@ struct Screen {
     bold: bool,
     blink: bool,
     inverse: bool,
+    italic: bool,
+    underline: bool,
+    /// Amiga ANSI: bold (SGR 1) is a text style instead of the bright colours.
+    amiga: bool,
     fg: u32,
     bg: u32,
     saved: Option<(i64, i64)>,
@@ -132,6 +136,9 @@ impl Screen {
             bold: false,
             blink: false,
             inverse: false,
+            italic: false,
+            underline: false,
+            amiga: false,
             fg: 7,
             bg: 0,
             saved: None,
@@ -141,6 +148,8 @@ impl Screen {
         self.bold = false;
         self.blink = false;
         self.inverse = false;
+        self.italic = false;
+        self.underline = false;
         self.fg = 7;
         self.bg = 0;
     }
@@ -154,7 +163,17 @@ impl Screen {
             let more = self.columns * 1000;
             self.data.extend(std::iter::repeat(Cell::BLANK).take(more));
         }
-        self.data[i] = Cell::new(code, ega_to_ansi(fg), ega_to_ansi(bg));
+        let mut s = 0;
+        if self.amiga && self.bold {
+            s |= style::BOLD;
+        }
+        if self.italic {
+            s |= style::ITALIC;
+        }
+        if self.underline {
+            s |= style::UNDERLINE;
+        }
+        self.data[i] = Cell::styled(code, ega_to_ansi(fg), ega_to_ansi(bg), s);
         self.x += 1;
         if self.x as usize == self.columns {
             self.new_line();
@@ -168,7 +187,7 @@ impl Screen {
         }
     }
     fn literal(&mut self, code: u8) {
-        let (fg, bg, bold, blink) = (self.fg, self.bg, self.bold, self.blink);
+        let (fg, bg, bold, blink) = (self.fg, self.bg, self.bold && !self.amiga, self.blink);
         if self.inverse {
             self.put(code, if blink && bg < 8 { bg + 8 } else { bg }, if bold && fg < 8 { fg + 8 } else { fg });
         } else {
@@ -196,6 +215,15 @@ fn sanitized(code: u8) -> u8 {
 
 pub struct AnsiFormat;
 
+/// Marks a file as Amiga ANSI. On the Amiga it turns the cursor on (the default anyway); PC viewers ignore it.
+const AMIGA_MARKER: [u8; 4] = [27, 91, 32, 112];
+
+/// True if the file starts with the Amiga ANSI marker (after an optional reset).
+fn is_amiga(content: &[u8]) -> bool {
+    let head = &content[..content.len().min(16)];
+    head.windows(AMIGA_MARKER.len()).any(|w| w == AMIGA_MARKER)
+}
+
 impl AnsiFormat {
     pub fn read(bytes: &[u8]) -> TextDocument {
         let sauce = SauceRecord::parse(bytes);
@@ -203,6 +231,7 @@ impl AnsiFormat {
         let columns = sauce.as_ref().and_then(|s| s.columns).unwrap_or(80);
         let mut palette = EGA.to_vec();
         let mut screen = Screen::new(columns);
+        screen.amiga = is_amiga(content);
         for token in tokenize(content) {
             match token {
                 Token::Literal(code) => match code {
@@ -226,8 +255,14 @@ impl AnsiFormat {
                                 match value {
                                     30..=37 => screen.fg = (value - 30) as u32,
                                     40..=47 => screen.bg = (value - 40) as u32,
+                                    90..=97 => screen.fg = (value - 90 + 8) as u32,
+                                    100..=107 => screen.bg = (value - 100 + 8) as u32,
                                     0 => screen.reset_attributes(),
                                     1 => screen.bold = true,
+                                    3 => screen.italic = true,
+                                    4 => screen.underline = true,
+                                    23 => screen.italic = false,
+                                    24 => screen.underline = false,
                                     5 => screen.blink = true,
                                     7 => screen.inverse = true,
                                     22 => screen.bold = false,
@@ -268,6 +303,7 @@ impl AnsiFormat {
                 }
             }
         }
+        let amiga = screen.amiga;
         let rows = sauce.as_ref().and_then(|s| s.rows).unwrap_or(screen.rows);
         let mut cells: Vec<Cell> = screen.data.into_iter().take(rows * columns).collect();
         cells.resize(rows * columns, Cell::BLANK);
@@ -275,6 +311,7 @@ impl AnsiFormat {
         doc.cells = cells;
         doc.palette = palette;
         doc.ice_colors = sauce.as_ref().map_or(false, |s| s.ice_colors);
+        doc.amiga_ansi = amiga;
         doc.use_9px_font = sauce.as_ref().map_or(false, |s| s.use_9px_font);
         doc.font = FontLibrary::font(sauce.as_ref().map_or("Default", |s| s.font_name.as_str()))
             .unwrap_or_else(FontLibrary::default_font);
@@ -284,7 +321,15 @@ impl AnsiFormat {
         doc
     }
 
+    /// Writes ANSI in the document's own flavour (`amiga_ansi`).
     pub fn write(doc: &TextDocument, include_sauce: bool, date: &str) -> Vec<u8> {
+        Self::write_as(doc, doc.amiga_ansi, include_sauce, date)
+    }
+
+    /// PC ANSI writes bright colours with bold (SGR 1), so bold text becomes the bright colour. Amiga ANSI
+    /// keeps bold as a style and writes bright colours as 90-97 / 100-107. Italic (SGR 3) and underline
+    /// (SGR 4) are written in both.
+    pub fn write_as(doc: &TextDocument, amiga: bool, include_sauce: bool, date: &str) -> Vec<u8> {
         let palette_map: Vec<ColorValue> = doc
             .palette
             .iter()
@@ -297,8 +342,13 @@ impl AnsiFormat {
             palette_map.get(index as usize).copied().unwrap_or(ColorValue::Base(ega_to_ansi(index & 15)))
         };
         let mut out: Vec<u8> = vec![27, 91, 48, 109];
+        if amiga {
+            out.extend_from_slice(&AMIGA_MARKER);
+        }
         let mut current_bold = false;
         let mut current_blink = false;
+        let mut current_italic = false;
+        let mut current_underline = false;
         let mut current_fg = ColorValue::Base(7);
         let mut current_bg = ColorValue::Base(0);
         for cell in &doc.cells {
@@ -309,6 +359,8 @@ impl AnsiFormat {
             let mut true_color: Vec<String> = Vec::new();
             let mut bold = false;
             let mut blink = false;
+            let italic = cell.style & style::ITALIC != 0;
+            let underline = cell.style & style::UNDERLINE != 0;
             let mut fg_is_rgb = false;
             let mut bg_is_rgb = false;
             if let ColorValue::Rgb(c) = fg {
@@ -321,42 +373,72 @@ impl AnsiFormat {
                 true_color.push(format!("0;{};{};{}", c.r, c.g, c.b));
                 current_bg = bg;
             }
-            if let ColorValue::Base(n) = fg {
-                if n > 7 {
-                    bold = true;
-                    fg = ColorValue::Base(n - 8);
+            if amiga {
+                bold = cell.style & style::BOLD != 0;
+            } else {
+                // PC ANSI has no separate bold: bold text gets the bright colour.
+                if let ColorValue::Base(n) = fg {
+                    if n < 8 && cell.style & style::BOLD != 0 {
+                        fg = ColorValue::Base(n + 8);
+                    }
+                }
+                if let ColorValue::Base(n) = fg {
+                    if n > 7 {
+                        bold = true;
+                        fg = ColorValue::Base(n - 8);
+                    }
+                }
+                if let ColorValue::Base(n) = bg {
+                    if n > 7 {
+                        blink = true;
+                        bg = ColorValue::Base(n - 8);
+                    }
+                }
+                if fg_is_rgb {
+                    bold = current_bold;
+                }
+                if bg_is_rgb {
+                    blink = current_blink;
                 }
             }
-            if let ColorValue::Base(n) = bg {
-                if n > 7 {
-                    blink = true;
-                    bg = ColorValue::Base(n - 8);
-                }
-            }
-            if (!fg_is_rgb && current_bold && !bold) || (!bg_is_rgb && current_blink && !blink) {
+            if (current_bold && !bold)
+                || (current_blink && !blink)
+                || (current_italic && !italic)
+                || (current_underline && !underline)
+            {
                 sgr.push(0);
                 current_fg = ColorValue::Base(7);
                 current_bg = ColorValue::Base(0);
                 current_bold = false;
                 current_blink = false;
+                current_italic = false;
+                current_underline = false;
             }
-            if !fg_is_rgb && bold && !current_bold {
+            if bold && !current_bold {
                 sgr.push(1);
                 current_bold = true;
             }
-            if !bg_is_rgb && blink && !current_blink {
+            if italic && !current_italic {
+                sgr.push(3);
+                current_italic = true;
+            }
+            if underline && !current_underline {
+                sgr.push(4);
+                current_underline = true;
+            }
+            if blink && !current_blink {
                 sgr.push(5);
                 current_blink = true;
             }
             if let ColorValue::Base(n) = fg {
                 if fg != current_fg {
-                    sgr.push(30 + n);
+                    sgr.push(if n < 8 { 30 + n } else { 90 + n - 8 });
                     current_fg = fg;
                 }
             }
             if let ColorValue::Base(n) = bg {
                 if bg != current_bg {
-                    sgr.push(40 + n);
+                    sgr.push(if n < 8 { 40 + n } else { 100 + n - 8 });
                     current_bg = bg;
                 }
             }

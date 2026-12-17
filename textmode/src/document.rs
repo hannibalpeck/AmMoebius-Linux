@@ -21,6 +21,9 @@ pub struct TextDocument {
     pub ice_colors: bool,
     pub use_9px_font: bool,
     pub sauce: SauceInfo,
+    /// Saved as Amiga ANSI: bold is a text style, not the bright colours. Set when reading such a file
+    /// or saving as Amiga ANSI, so a plain Save keeps the format.
+    pub amiga_ansi: bool,
 }
 
 impl TextDocument {
@@ -39,6 +42,7 @@ impl TextDocument {
             ice_colors: true,
             use_9px_font: false,
             sauce: SauceInfo::default(),
+            amiga_ansi: false,
         }
     }
 
@@ -134,7 +138,66 @@ impl TextDocument {
         self.cells.extend(std::iter::repeat(Cell::BLANK).take(c));
     }
 
-    /// A copy for display with every pure black palette colour shown as `color` (Amiga Mode).
+    /// A copy for display like the Amiga Workbench (Amiga Mode): every cell gets the `background` colour
+    /// behind it and its character in the `text` colour, whatever colours the file uses.
+    pub fn workbench_view(&self, background: Rgb, text: Rgb) -> TextDocument {
+        let mut copy = self.clone();
+        copy.palette = vec![background, text];
+        copy.ice_colors = true;
+        for c in copy.cells.iter_mut() {
+            c.fg = 1;
+            c.bg = 0;
+        }
+        copy
+    }
+
+    /// Centres the content of `rect` as one block: everything from the leftmost to the rightmost non-blank
+    /// column in those rows moves sideways together, so the space left and right of it on the line is equal
+    /// (one more on the right when it doesn't divide evenly). The moved block overwrites what it lands on.
+    /// Returns the cell changes and how far the block moved, or None if it's empty or already centred.
+    pub fn centered_block(&self, rect: crate::clipboard::CellRect) -> Option<(Vec<(usize, Cell)>, i64)> {
+        let r = rect.clipped(self.columns, self.rows)?;
+        let (mut first, mut last) = (i64::MAX, -1i64);
+        for y in r.y..=r.max_y() {
+            for x in r.x..=r.max_x() {
+                if !self.get(x as usize, y as usize).is_blank() {
+                    first = first.min(x);
+                    last = last.max(x);
+                }
+            }
+        }
+        if last < 0 {
+            return None;
+        }
+        let width = last - first + 1;
+        let offset = (self.columns as i64 - width) / 2 - first;
+        if offset == 0 {
+            return None;
+        }
+        let mut moved = self.clone();
+        for y in r.y..=r.max_y() {
+            for x in first..=last {
+                moved.set(x as usize, y as usize, Cell::BLANK);
+            }
+        }
+        for y in r.y..=r.max_y() {
+            for x in first..=last {
+                moved.set((x + offset) as usize, y as usize, self.get(x as usize, y as usize));
+            }
+        }
+        let mut changes = Vec::new();
+        for y in r.y..=r.max_y() {
+            for x in 0..self.columns {
+                let (y, c) = (y as usize, moved.get(x, y as usize));
+                if c != self.get(x, y) {
+                    changes.push((self.index(x, y), c));
+                }
+            }
+        }
+        Some((changes, offset))
+    }
+
+    /// A copy for display with every pure black palette colour shown as `color`.
     pub fn replacing_black(&self, color: Rgb) -> TextDocument {
         let mut copy = self.clone();
         for c in copy.palette.iter_mut() {

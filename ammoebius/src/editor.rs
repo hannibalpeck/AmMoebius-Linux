@@ -3,7 +3,7 @@
 use crate::amiga_keys::{self, AltOutput, DeadKey};
 use crate::app::app;
 use crate::chat::Chat;
-use crate::dialogs;
+use crate::dialogs::{self, SaveChoice};
 use crate::server::{Address, Connection, Event};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib, pango};
@@ -64,6 +64,9 @@ struct State {
     server_address: Option<Address>,
     remote_users: BTreeMap<i64, RemoteUser>,
     pending_accent: Option<DeadKey>,
+    /// A desktop dead key / compose sequence waiting for its letter (the input method's preedit).
+    preedit: String,
+    im: Option<gtk::IMMulticontext>,
     right_alt_down: bool,
     close_confirmed: bool,
 }
@@ -132,6 +135,8 @@ impl Editor {
                 server_address,
                 remote_users: BTreeMap::new(),
                 pending_accent: None,
+                preedit: String::new(),
+                im: None,
                 right_alt_down: false,
                 close_confirmed: false,
             }),
@@ -225,7 +230,13 @@ impl Editor {
         let format = if self.is_connected() {
             "on server".to_string()
         } else {
-            s.path.as_deref().map_or("new".into(), |p| FileFormat::from_path(p).display_name().to_string())
+            match s.path.as_deref() {
+                None => "new".to_string(),
+                Some(p) if FileFormat::from_path(p) == FileFormat::Ansi => {
+                    if s.doc.amiga_ansi { "Amiga ANSI" } else { "PC ANSI" }.to_string()
+                }
+                Some(p) => FileFormat::from_path(p).display_name().to_string(),
+            }
         };
         let ice = if s.doc.ice_colors { "ice" } else { "blink" };
         let mode = if app().insert_mode() { "insert" } else { "overwrite" };
@@ -341,11 +352,12 @@ impl Editor {
 
     // MARK: - Drawing
 
-    fn display_palette(&self, doc: &TextDocument) -> Vec<Rgb> {
+    /// The cells as shown: in Amiga Mode, black text on Workbench blue whatever the colours are.
+    fn render_shown(doc: &TextDocument, x0: i64, y0: i64, columns: usize, rows: usize) -> textmode::Image {
         if app().amiga_mode() {
-            doc.palette.iter().map(|&c| if c == Rgb::BLACK { WORKBENCH_BLUE } else { c }).collect()
+            textmode::render_workbench(doc, WORKBENCH_BLUE, Rgb::BLACK, x0, y0, columns, rows)
         } else {
-            doc.palette.clone()
+            textmode::render(doc, x0, y0, columns, rows)
         }
     }
 
@@ -369,14 +381,13 @@ impl Editor {
         let doc = &s.doc;
         let z = s.zoom as f64;
         let (cw, ch) = (8.0 * z, doc.font.height as f64 * z);
-        let palette = self.display_palette(doc);
         let (x1, y1, x2, y2) = cr.clip_extents()?;
         let c0 = ((x1 / cw).floor().max(0.0) as usize).min(doc.columns);
         let c1 = ((x2 / cw).ceil().max(0.0) as usize).min(doc.columns);
         let r0 = ((y1 / ch).floor().max(0.0) as usize).min(doc.rows);
         let r1 = ((y2 / ch).ceil().max(0.0) as usize).min(doc.rows);
         if c1 > c0 && r1 > r0 {
-            let image = textmode::render_with_palette(doc, &palette, c0 as i64, r0 as i64, c1 - c0, r1 - r0);
+            let image = Self::render_shown(doc, c0 as i64, r0 as i64, c1 - c0, r1 - r0);
             let stride = cairo::Format::Rgb24.stride_for_width(image.width as u32).map_err(|_| cairo::Error::InvalidStride)? as usize;
             let mut data = vec![0u8; stride * image.height];
             for y in 0..image.height {
@@ -423,6 +434,24 @@ impl Editor {
         cr.rectangle(cx + 2.5, cy + 2.5, cw - 5.0, ch - 5.0);
         cr.stroke()?;
 
+        // A dead key waiting for its letter (desktop compose/dead keys, or right Alt with F...K) is shown in the
+        // cursor cell on a yellow background. Backspace cancels it.
+        let accent = if s.preedit.is_empty() { s.pending_accent.map(|a| a.spacing().to_string()).unwrap_or_default() } else { s.preedit.clone() };
+        if !accent.is_empty() {
+            cr.set_source_rgb(1.0, 0.8, 0.0);
+            cr.rectangle(cx + 2.0, cy + 2.0, cw - 4.0, ch - 4.0);
+            cr.fill()?;
+            let layout = self.canvas.create_pango_layout(Some(&accent));
+            let size = ((ch * 0.6).max(7.0) * pango::SCALE as f64) as i32;
+            let mut font = pango::FontDescription::from_string("Sans Bold");
+            font.set_absolute_size(size as f64);
+            layout.set_font_description(Some(&font));
+            let (tw, th) = layout.pixel_size();
+            cr.set_source_rgb(0.0, 0.0, 0.0);
+            cr.move_to(cx + (cw - tw as f64) / 2.0, cy + (ch - th as f64) / 2.0);
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+
         // Other people's cursors: a box in their colour with a name tag.
         for (&id, user) in &s.remote_users {
             let Some((ux, uy)) = user.cursor else { continue };
@@ -455,7 +484,8 @@ impl Editor {
 
     fn draw_palette(&self, cr: &cairo::Context, height: f64) -> Result<(), cairo::Error> {
         let s = self.st.borrow();
-        let palette = self.display_palette(&s.doc);
+        // The real colours, also in Amiga Mode.
+        let palette = &s.doc.palette;
         let color = |i: u32| rgb(palette.get(i as usize).copied().unwrap_or(Rgb::BLACK));
         // Preview: background colour with the foreground colour inside.
         let py = (height - PALETTE_SWATCH) / 2.0;
@@ -516,6 +546,13 @@ impl Editor {
         drag.connect_drag_begin(move |g, x, y| {
             let Some(ed) = w.upgrade() else { return };
             ed.canvas.grab_focus();
+            // Clicking cancels a waiting desktop dead key.
+            let im = ed.st.borrow().im.clone();
+            if let Some(im) = im {
+                if !ed.st.borrow().preedit.is_empty() {
+                    im.reset();
+                }
+            }
             let shift = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
             let (cx, cy) = ed.cell_at(x, y);
             ed.begin_selection(cx, cy, shift);
@@ -564,6 +601,14 @@ impl Editor {
                 ed.type_text(text);
             }
         });
+        let w = Rc::downgrade(self);
+        im.connect_preedit_changed(move |im| {
+            if let Some(ed) = w.upgrade() {
+                ed.st.borrow_mut().preedit = im.preedit_string().0.to_string();
+                ed.redraw();
+            }
+        });
+        self.st.borrow_mut().im = Some(im.clone());
         let keys = gtk::EventControllerKey::new();
         keys.set_im_context(Some(&im));
         let w = Rc::downgrade(self);
@@ -609,7 +654,7 @@ impl Editor {
             return false;
         }
         if !app().amiga_keyboard() || !self.canvas.has_focus() {
-            self.st.borrow_mut().pending_accent = None;
+            self.set_pending_accent(None);
             return false;
         }
         let right_alt = self.st.borrow().right_alt_down;
@@ -617,7 +662,7 @@ impl Editor {
         if right_alt && !state.contains(gdk::ModifierType::CONTROL_MASK) {
             let Some(key) = amiga_keys::entry(keycode) else { return false };
             match if shift { key.shift_alt } else { key.alt } {
-                Some(AltOutput::Dead(accent)) => self.st.borrow_mut().pending_accent = Some(accent),
+                Some(AltOutput::Dead(accent)) => self.set_pending_accent(Some(accent)),
                 Some(AltOutput::Char(c)) => self.type_after_accent(c),
                 // No Alt character on this key: the Amiga types the plain character.
                 None => self.type_after_accent(if shift { key.shifted } else { key.normal }),
@@ -625,7 +670,8 @@ impl Editor {
             return true;
         }
         // A plain key after an Alt dead key: combine them.
-        let pending = self.st.borrow_mut().pending_accent.take();
+        let pending = self.st.borrow().pending_accent;
+        self.set_pending_accent(None);
         if let Some(accent) = pending {
             if !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
                 if let Some(base) = keyval.to_unicode().filter(|c| *c >= ' ') {
@@ -638,8 +684,18 @@ impl Editor {
         false
     }
 
+    /// The waiting Amiga dead key; it's shown in the cursor cell.
+    fn set_pending_accent(&self, accent: Option<DeadKey>) {
+        let changed = self.st.borrow().pending_accent != accent;
+        self.st.borrow_mut().pending_accent = accent;
+        if changed {
+            self.redraw();
+        }
+    }
+
     fn type_after_accent(&self, c: char) {
-        let pending = self.st.borrow_mut().pending_accent.take();
+        let pending = self.st.borrow().pending_accent;
+        self.set_pending_accent(None);
         let out = pending.and_then(|accent| amiga_keys::compose(accent, c)).unwrap_or(c);
         self.type_text(&out.to_string());
     }
@@ -914,7 +970,9 @@ impl Editor {
                     }
                 }
             }
-            changes.push((d.index(x, y), Cell::new(code, fg, bg)));
+            // Styles only exist in local files: the Moebius protocol can't carry them.
+            let style = if self.is_connected() { 0 } else { app().typing_style() };
+            changes.push((d.index(x, y), Cell::styled(code, fg, bg, style)));
         }
         let columns = self.doc().columns;
         self.apply(changes, Some(((x + 1).min(columns - 1) as i64, y as i64)));
@@ -1012,8 +1070,13 @@ impl Editor {
             self.st.borrow_mut().anchor = Some(c);
         }
         self.move_cursor(x, y);
+        // A drag that stays inside the cell it started in is just a click: it selects nothing.
         let anchor = self.st.borrow().anchor.unwrap();
-        self.set_selection(Some(CellRect::from_corners(anchor, self.cursor_i64())));
+        if anchor == self.cursor_i64() {
+            self.set_selection(None);
+        } else {
+            self.set_selection(Some(CellRect::from_corners(anchor, self.cursor_i64())));
+        }
     }
 
     fn extend_selection(&self, dx: i64, dy: i64) {
@@ -1031,9 +1094,38 @@ impl Editor {
         self.set_selection(Some(CellRect::from_corners(anchor, self.cursor_i64())));
     }
 
+    /// Backspace / Delete with a selection: clears it, and the selection goes away, so the next
+    /// Backspace works on the cursor again.
     fn delete_selection(&self) {
         let Some(sel) = self.st.borrow().selection else { return };
         let changes = self.doc().clear_changes(sel);
+        self.clear_selection();
+        self.apply(changes, None);
+    }
+
+    /// Bold / italic / underline on or off for every cell in the selection (Tools window buttons).
+    /// Does nothing without a selection, or on a server.
+    pub fn set_style_on_selection(&self, bit: u8, on: bool) {
+        if self.is_connected() {
+            return;
+        }
+        let Some(sel) = self.st.borrow().selection else { return };
+        let changes: Vec<Change> = {
+            let d = self.doc();
+            let Some(r) = sel.clipped(d.columns, d.rows) else { return };
+            let mut changes = Vec::new();
+            for y in r.y..=r.max_y() {
+                for x in r.x..=r.max_x() {
+                    let (x, y) = (x as usize, y as usize);
+                    let mut cell = d.get(x, y);
+                    cell.style = if on { cell.style | bit } else { cell.style & !bit };
+                    if cell != d.get(x, y) {
+                        changes.push((d.index(x, y), cell));
+                    }
+                }
+            }
+            changes
+        };
         self.apply(changes, None);
     }
 
@@ -1147,7 +1239,27 @@ impl Editor {
         self.replace_document(doc, None);
     }
 
-    pub fn center_line(&self) {
+    /// Center (Ctrl+E): centres the selected block as a whole, or the cursor's line when nothing is selected.
+    pub fn center(&self) {
+        let selection = self.st.borrow().selection;
+        let Some(sel) = selection else {
+            return self.center_line();
+        };
+        let Some((changes, offset)) = self.doc().centered_block(sel) else { return };
+        // The selection moves along with the block.
+        let columns = self.doc().columns as i64;
+        let shift = |x: i64| (x + offset).clamp(0, columns - 1);
+        let (cx, cy) = self.cursor_i64();
+        let anchor = self.st.borrow().anchor;
+        let new_anchor = anchor.map(|(ax, ay)| (shift(ax), ay));
+        self.apply(changes, Some((shift(cx), cy)));
+        if let Some(a) = new_anchor {
+            self.st.borrow_mut().anchor = Some(a);
+            self.set_selection(Some(CellRect::from_corners(a, self.cursor_i64())));
+        }
+    }
+
+    fn center_line(&self) {
         let y = self.st.borrow().cursor.1;
         let changes: Vec<Change> = {
             let d = self.doc();
@@ -1268,11 +1380,26 @@ impl Editor {
                 .unwrap_or_else(|| "untitled".into())
         };
         let folder = self.path().and_then(|p| p.parent().map(Path::to_path_buf));
+        let amiga_ansi = self.doc().amiga_ansi;
         let w = Rc::downgrade(self);
-        dialogs::save_as(&self.window, &current, folder, include_sauce, move |path, choice| {
+        dialogs::save_as(&self.window, &current, folder, include_sauce, amiga_ansi, move |path, choice| {
             let Some(ed) = w.upgrade() else { return };
-            let ok = match choice {
-                // Amiga ASCII is an export: the window keeps its own file and stays unsaved.
+            let format = match choice {
+                SaveChoice::Drawing(format) => {
+                    if format == FileFormat::Ansi {
+                        ed.st.borrow_mut().doc.amiga_ansi = false;
+                    }
+                    Some(format)
+                }
+                SaveChoice::AmigaAnsi => {
+                    ed.st.borrow_mut().doc.amiga_ansi = true;
+                    Some(FileFormat::Ansi)
+                }
+                SaveChoice::AmigaAscii | SaveChoice::Png => None,
+            };
+            let ok = match format {
+                // Amiga ASCII and PNG are exports: the window keeps its own file and stays unsaved.
+                None if choice == SaveChoice::Png => ed.write_png(&path),
                 None => ed.write_amiga(&path),
                 Some(format) => {
                     let ok = ed.write(&path, Some(format), include_sauce);
@@ -1309,18 +1436,23 @@ impl Editor {
         }
     }
 
-    pub fn export_amiga(self: &Rc<Self>) {
-        let base = self
-            .path()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "untitled".into());
-        let folder = self.path().and_then(|p| p.parent().map(Path::to_path_buf));
-        let w = Rc::downgrade(self);
-        dialogs::save_file(&self.window, "Export As Amiga ASCII", &format!("{base}.txt"), folder, move |path| {
-            if let Some(ed) = w.upgrade() {
-                ed.write_amiga(&path);
+    /// The whole drawing as a PNG, one image pixel per font pixel, in the colours shown on screen
+    /// (so Amiga Mode's blue too). No cursor or selection.
+    fn write_png(&self, path: &Path) -> bool {
+        let image = {
+            let d = self.doc();
+            Self::render_shown(&d, 0, 0, d.columns, d.rows)
+        };
+        let bytes = glib::Bytes::from_owned(image.pixels);
+        let texture = gdk::MemoryTexture::new(image.width as i32, image.height as i32, gdk::MemoryFormat::R8g8b8, &bytes, image.width * 3);
+        match texture.save_to_png(path) {
+            Ok(()) => true,
+            Err(e) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.show_error(&format!("Couldn't save {name}"), &e.to_string());
+                false
             }
-        });
+        }
     }
 
     fn write_amiga(&self, path: &Path) -> bool {
@@ -1329,7 +1461,7 @@ impl Editor {
                 if !odd.is_empty() {
                     let codes: Vec<String> = odd.iter().map(|c| c.to_string()).collect();
                     self.show_warning(
-                        "Exported, with a warning",
+                        "Saved, with a warning",
                         &format!(
                             "This drawing contains characters that don't print on the Amiga (codes {}). Did you draw with an Amiga font?",
                             codes.join(", ")
@@ -1339,7 +1471,7 @@ impl Editor {
                 true
             }
             Err(e) => {
-                self.show_error("Couldn't export", &e.to_string());
+                self.show_error("Couldn't save", &e.to_string());
                 false
             }
         }
@@ -1674,9 +1806,8 @@ impl Editor {
                     app().set_active(&ed);
                 }
             } else if let Some(ed) = w.upgrade() {
-                let mut s = ed.st.borrow_mut();
-                s.right_alt_down = false;
-                s.pending_accent = None;
+                ed.st.borrow_mut().right_alt_down = false;
+                ed.set_pending_accent(None);
             }
         });
     }
@@ -1726,12 +1857,11 @@ impl Editor {
 
     fn setup_actions(self: &Rc<Self>) {
         type Handler = fn(&Rc<Editor>);
-        let simple: [(&'static str, Handler); 22] = [
+        let simple: [(&'static str, Handler); 21] = [
             ("import", |ed| dialogs::import(ed)),
             ("save", |ed| ed.save(None)),
             ("save-as", |ed| ed.save_as(true, None)),
             ("save-without-sauce", |ed| ed.save_as(false, None)),
-            ("export-amiga", |ed| ed.export_amiga()),
             ("close", |ed| ed.window.close()),
             ("undo", |ed| ed.undo()),
             ("redo", |ed| ed.redo()),
@@ -1742,7 +1872,7 @@ impl Editor {
             ("select-all", |ed| ed.select_all()),
             ("insert-row", |ed| ed.insert_row()),
             ("delete-row", |ed| ed.delete_row()),
-            ("center-line", |ed| ed.center_line()),
+            ("center", |ed| ed.center()),
             ("canvas-size", |ed| dialogs::canvas_size(ed)),
             ("sauce", |ed| dialogs::sauce(ed)),
             ("zoom-in", |ed| ed.zoom_by(1)),

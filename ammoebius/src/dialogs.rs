@@ -121,23 +121,49 @@ pub fn import(ed: &Rc<Editor>) {
 
 /// Save As with a Format choice. The callback gets the path (with the chosen format's extension) and the
 /// format, or None for Amiga ASCII.
-pub fn save_as(parent: &gtk::ApplicationWindow, current: &str, folder: Option<PathBuf>, include_sauce: bool, f: impl Fn(PathBuf, Option<FileFormat>) + 'static) {
+/// What Save As writes: a drawing format, Amiga ANSI, or an export (Amiga ASCII text, a PNG picture).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveChoice {
+    Drawing(FileFormat),
+    AmigaAnsi,
+    AmigaAscii,
+    Png,
+}
+
+pub fn save_as(
+    parent: &gtk::ApplicationWindow,
+    current: &str,
+    folder: Option<PathBuf>,
+    include_sauce: bool,
+    amiga_ansi: bool,
+    f: impl Fn(PathBuf, SaveChoice) + 'static,
+) {
     let title = if include_sauce { "Save As" } else { "Save Without SAUCE" };
     let chooser = gtk::FileChooserNative::new(Some(title), Some(parent), gtk::FileChooserAction::Save, Some("Save"), Some("Cancel"));
     let ext = std::path::Path::new(current).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     let selected = match ext.as_str() {
-        "xb" | "bin" | "ans" | "txt" => ext.clone(),
+        "ans" if amiga_ansi => "amiga-ans".to_string(),
+        "xb" | "bin" | "ans" | "txt" | "png" => ext.clone(),
         _ => "ans".into(),
     };
+    // The file name extension for each choice.
+    let extension = |choice: &str| if choice == "amiga-ans" { "ans".to_string() } else { choice.to_string() };
     let base = std::path::Path::new(current).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".into());
-    chooser.set_current_name(&format!("{base}.{selected}"));
+    chooser.set_current_name(&format!("{base}.{}", extension(&selected)));
     if let Some(dir) = folder {
         let _ = chooser.set_current_folder(Some(&gio::File::for_path(dir)));
     }
     chooser.add_choice(
         "format",
         "Format:",
-        &[("ans", "ANSI (.ans)"), ("xb", "XBin (.xb)"), ("bin", "Binary Text (.bin)"), ("txt", "Amiga ASCII (.txt): characters only, no colours or SAUCE")],
+        &[
+            ("ans", "PC ANSI (.ans): bold becomes the bright colour"),
+            ("amiga-ans", "Amiga ANSI (.ans): keeps bold, italic and underline"),
+            ("xb", "XBin (.xb)"),
+            ("bin", "Binary Text (.bin)"),
+            ("txt", "Amiga ASCII (.txt): characters only, no colours or SAUCE"),
+            ("png", "PNG image (.png): a picture of the drawing as shown"),
+        ],
     );
     chooser.set_choice("format", &selected);
     chooser.connect_response(move |c, response| {
@@ -145,39 +171,24 @@ pub fn save_as(parent: &gtk::ApplicationWindow, current: &str, folder: Option<Pa
             if let Some(mut path) = c.file().and_then(|f| f.path()) {
                 let choice = c.choice("format").map(|s| s.to_string()).unwrap_or_else(|| "ans".into());
                 // The format comes from the choice, not the typed name: put the right extension on.
-                let known = ["ans", "xb", "bin", "txt"];
+                let known = ["ans", "xb", "bin", "txt", "png"];
                 let has_known = path.extension().and_then(|e| e.to_str()).map_or(false, |e| known.contains(&e.to_ascii_lowercase().as_str()));
+                let ext = extension(&choice);
                 if has_known {
-                    path.set_extension(&choice);
+                    path.set_extension(&ext);
                 } else {
-                    let name = format!("{}.{choice}", file_name(&path));
+                    let name = format!("{}.{ext}", file_name(&path));
                     path.set_file_name(name);
                 }
-                let format = match choice.as_str() {
-                    "xb" => Some(FileFormat::XBin),
-                    "bin" => Some(FileFormat::Bin),
-                    "txt" => None,
-                    _ => Some(FileFormat::Ansi),
+                let picked = match choice.as_str() {
+                    "xb" => SaveChoice::Drawing(FileFormat::XBin),
+                    "bin" => SaveChoice::Drawing(FileFormat::Bin),
+                    "txt" => SaveChoice::AmigaAscii,
+                    "png" => SaveChoice::Png,
+                    "amiga-ans" => SaveChoice::AmigaAnsi,
+                    _ => SaveChoice::Drawing(FileFormat::Ansi),
                 };
-                f(path, format);
-            }
-        }
-        release(c);
-    });
-    keep(&chooser);
-    chooser.show();
-}
-
-pub fn save_file(parent: &gtk::ApplicationWindow, title: &str, name: &str, folder: Option<PathBuf>, f: impl Fn(PathBuf) + 'static) {
-    let chooser = gtk::FileChooserNative::new(Some(title), Some(parent), gtk::FileChooserAction::Save, Some("Export"), Some("Cancel"));
-    chooser.set_current_name(name);
-    if let Some(dir) = folder {
-        let _ = chooser.set_current_folder(Some(&gio::File::for_path(dir)));
-    }
-    chooser.connect_response(move |c, response| {
-        if response == gtk::ResponseType::Accept {
-            if let Some(path) = c.file().and_then(|f| f.path()) {
-                f(path);
+                f(path, picked);
             }
         }
         release(c);

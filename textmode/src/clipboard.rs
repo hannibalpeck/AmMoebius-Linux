@@ -134,9 +134,9 @@ impl TextDocument {
 }
 
 impl CellBlock {
-    /// JSON, the same as the Mac version: {"columns", "rows", "cells": [code, fg, bg, ...]}.
+    /// JSON, the same as the Mac version: {"columns", "rows", "cells": [code, fg, bg, style, ...]}.
     pub fn encoded(&self) -> Vec<u8> {
-        let flat: Vec<u32> = self.cells.iter().flat_map(|c| [c.code as u32, c.fg, c.bg]).collect();
+        let flat: Vec<u32> = self.cells.iter().flat_map(|c| [c.code as u32, c.fg, c.bg, c.style as u32]).collect();
         serde_json::to_vec(&serde_json::json!({ "columns": self.columns, "rows": self.rows, "cells": flat }))
             .unwrap_or_default()
     }
@@ -146,11 +146,19 @@ impl CellBlock {
         let columns = v.get("columns")?.as_u64()? as usize;
         let rows = v.get("rows")?.as_u64()? as usize;
         let flat = v.get("cells")?.as_array()?;
-        if columns == 0 || rows == 0 || columns * rows > 10_000_000 || flat.len() != columns * rows * 3 {
+        // Four numbers per cell (code, fg, bg, style); blocks from older versions have three.
+        if columns == 0 || rows == 0 || columns * rows > 10_000_000 {
+            return None;
+        }
+        let step = flat.len() / (columns * rows);
+        if (step != 3 && step != 4) || flat.len() != columns * rows * step {
             return None;
         }
         let n: Vec<u64> = flat.iter().map(|x| x.as_u64()).collect::<Option<_>>()?;
-        let cells = n.chunks(3).map(|c| Cell::new(c[0] as u8, c[1] as u32, c[2] as u32)).collect();
+        let cells = n
+            .chunks(step)
+            .map(|c| Cell::styled(c[0] as u8, c[1] as u32, c[2] as u32, if step == 4 { c[3] as u8 } else { 0 }))
+            .collect();
         Some(CellBlock { columns, rows, cells })
     }
 
