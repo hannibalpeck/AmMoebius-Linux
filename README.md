@@ -11,9 +11,12 @@ with Linux keyboard conventions.
 
 ## Install
 
-A ready-made package (Debian 12+, Ubuntu 22.04+ and similar, needs GTK 4.6+):
+Downloads (x86-64, needs GTK 4.6 or newer):
 
-    sudo apt install ./ammoebius_0.1.0_amd64.deb
+- [ammoebius_0.1.0_amd64.deb](download/ammoebius_0.1.0_amd64.deb?raw=1): package for Debian 12+, Ubuntu 22.04+
+  and similar. Install with `sudo apt install ./ammoebius_0.1.0_amd64.deb`.
+- [ammoebius-linux-x86_64.tar.gz](download/ammoebius-linux-x86_64.tar.gz?raw=1): the program on its own, for
+  other distributions. Unpack with `tar xzf ammoebius-linux-x86_64.tar.gz` and run `./ammoebius`.
 
 Build it yourself (any distribution with GTK 4.6 or newer):
 
