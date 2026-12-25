@@ -95,11 +95,12 @@ impl App {
     }
 
     fn setup_actions(self: &Rc<Self>) {
-        let simple: [(&str, fn()); 8] = [
+        let simple: [(&str, fn()); 9] = [
             ("new", || app().new_document(80, 25)),
             ("new-file-id", || app().new_document(45, 10)),
             ("open", || dialogs::open_files(app().front_window().as_ref())),
             ("connect", || dialogs::connect(app().front_window().as_ref())),
+            ("arena", || crate::arena::show(app().front_editor())),
             ("quit", || app().quit_all()),
             ("settings", || dialogs::settings(app().front_window().as_ref())),
             ("about", || dialogs::about(app().front_window().as_ref())),
@@ -128,6 +129,7 @@ impl App {
             ("app.new-file-id", &["<Control><Alt>n"]),
             ("app.open", &["<Control>o"]),
             ("app.connect", &["<Control><Shift>k"]),
+            ("app.arena", &["<Control><Shift>o"]),
             ("app.quit", &["<Control>q"]),
             ("app.settings", &["<Control>comma"]),
             ("app.tools", &["<Control><Alt>t"]),
@@ -273,6 +275,15 @@ impl App {
         }
     }
 
+    /// A drawing that doesn't have a file yet, with a name for its title and Save As (from aSCIIaRENA).
+    pub fn open_unsaved(&self, doc: TextDocument, name: &str) {
+        // Replace a fresh, untouched window instead of opening a second one.
+        self.close_pristine_single();
+        let editor = Editor::new(doc, None, None, Map::new());
+        editor.set_suggested_name(name);
+        self.add(editor);
+    }
+
     fn close_pristine_single(&self) {
         let only = {
             let editors = self.editors.borrow();
@@ -410,8 +421,9 @@ fn menubar() -> gio::Menu {
     let file = gio::Menu::new();
     file.append_section(None, &section(&[
         ("New", "app.new"),
-        ("New file_id", "app.new-file-id"),
+        ("New file__id", "app.new-file-id"),
         ("Open\u{2026}", "app.open"),
+        ("Open from aSCIIaRENA\u{2026}", "app.arena"),
         ("Connect to Server\u{2026}", "app.connect"),
         ("Import File Below Cursor\u{2026}", "win.import"),
     ]));
@@ -420,6 +432,7 @@ fn menubar() -> gio::Menu {
         ("Save As\u{2026}", "win.save-as"),
         ("Save Without SAUCE\u{2026}", "win.save-without-sauce"),
     ]));
+    file.append_section(None, &section(&[("Paste to aSCIIaRENA\u{2026}", "win.paste-to-arena")]));
     file.append_section(None, &section(&[("Close", "win.close"), ("Quit", "app.quit")]));
 
     let edit = gio::Menu::new();

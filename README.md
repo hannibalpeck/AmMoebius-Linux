@@ -32,7 +32,7 @@ Everything from the Mac version is here; the shortcuts use Ctrl where the Mac us
 
 | | |
 |---|---|
-| File | New Ctrl+N, New file_id (45×10) Ctrl+Alt+N, Open Ctrl+O, Connect to Server Ctrl+Shift+K, Import File Below Cursor Ctrl+Shift+I, Save Ctrl+S, Save As Ctrl+Shift+S (with a Format choice: PC ANSI, Amiga ANSI, XBin, Binary Text, Amiga ASCII, PNG image), Save Without SAUCE |
+| File | New Ctrl+N, New file_id (45×10) Ctrl+Alt+N, Open Ctrl+O, Connect to Server Ctrl+Shift+K, Import File Below Cursor Ctrl+Shift+I, Save Ctrl+S, Open from aSCIIaRENA Ctrl+Shift+O, Paste to aSCIIaRENA, Save As Ctrl+Shift+S (with a Format choice: PC ANSI, Amiga ANSI, XBin, Binary Text, Amiga ASCII, PNG image), Save Without SAUCE |
 | Edit | Undo Ctrl+Z, Redo Ctrl+Shift+Z, Cut/Copy/Paste Ctrl+X/C/V, Select All Ctrl+A, Insert Mode Ctrl+Alt+I (or the Insert key), Insert Row Ctrl+↑, Delete Row Ctrl+↓, Center Ctrl+E (the selected block, or the cursor's line), Amiga Keyboard, Settings Ctrl+, |
 | Canvas | Font, Ice Colours, Canvas Size Ctrl+Alt+R, SAUCE Info Ctrl+I |
 | View | Amiga Mode (black text on Workbench 3.1 blue, whatever the colours), Zoom In/Out Ctrl+= / Ctrl+-, Actual Size Ctrl+0 |
@@ -50,6 +50,15 @@ Everything from the Mac version is here; the shortcuts use Ctrl where the Mac us
 - **Dead keys**: a desktop dead key or right Alt with F–K shows its accent in the cursor cell (yellow) until you type
   the letter; Backspace cancels it.
 - **PNG**: the PNG image choice in Save As saves a picture of the whole drawing as shown, one pixel per font pixel.
+- **Open from aSCIIaRENA** (File, Ctrl+Shift+O): search [asciiarena.se](https://asciiarena.se) by title, artist or crew,
+  with a year filter and sorting (top rated, most viewed, most downloaded, title, artist, crew, year); clicking the Title,
+  Artist, Crew or Year heading sorts by it (artist, crew and year are sorted here, on up to 1,000 results). Collections
+  open as their original files (ANSI colours, CP437, SAUCE); plain text without SAUCE gets its width and title, artist and
+  crew. Logos, with a preview, open or go into the front drawing below the cursor. Archives (LhA, zip) can't be opened.
+- **Paste to aSCIIaRENA** (File): the selection or drawing on asciiarena.se/paste, as ANSI (with colours) or text, with a
+  link to share. Needs an aSCIIaRENA account; the password can be kept in the desktop keyring (GNOME Keyring, KWallet...).
+- **Long drawings**: the canvas draws only the visible part, so drawings of any length show (GTK can't draw a widget
+  taller than about 32,000 pixels).
 - **F1–F12** type the Moebius block characters.
 - **Colour bar**: click = foreground, right-click (or Ctrl-click) = background.
 - **Servers**: address, port and password, as in MoebiusXBIN (`host:port/path` works too). Your name and group are

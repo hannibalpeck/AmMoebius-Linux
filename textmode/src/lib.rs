@@ -2,6 +2,7 @@
 //! block clipboard and the Moebius server protocol. A Rust port of AmMoebius's Swift TextModeKit.
 
 mod ansi;
+pub mod arena;
 mod basics;
 mod binary;
 mod clipboard;

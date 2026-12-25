@@ -3,6 +3,7 @@
 mod about;
 mod amiga_keys;
 mod app;
+mod arena;
 mod chat;
 mod dialogs;
 mod editor;

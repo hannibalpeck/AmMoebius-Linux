@@ -12,6 +12,8 @@ pub struct Settings {
     pub server_port: u16,
     pub amiga_keyboard: bool,
     pub amiga_mode: bool,
+    /// Your aSCIIaRENA handle, for Paste to aSCIIaRENA (the password is in the desktop keyring).
+    pub arena_handle: String,
 }
 
 impl Default for Settings {
@@ -23,6 +25,7 @@ impl Default for Settings {
             server_port: 8000,
             amiga_keyboard: true,
             amiga_mode: false,
+            arena_handle: String::new(),
         }
     }
 }
@@ -55,6 +58,9 @@ impl Settings {
         if let Some(x) = v.get("amiga_mode").and_then(Value::as_bool) {
             s.amiga_mode = x;
         }
+        if let Some(x) = string("arena_handle") {
+            s.arena_handle = x;
+        }
         s
     }
 
@@ -66,6 +72,7 @@ impl Settings {
             "server_port": self.server_port,
             "amiga_keyboard": self.amiga_keyboard,
             "amiga_mode": self.amiga_mode,
+            "arena_handle": self.arena_handle,
         });
         let p = path();
         if let Some(dir) = p.parent() {

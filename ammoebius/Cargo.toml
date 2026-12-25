@@ -14,3 +14,6 @@ socket2 = { version = "0.5", features = ["all"] }
 async-channel = "2"
 pangocairo = "0.20"
 unicode-normalization = "0.1"
+# aSCIIaRENA: https with its own cookies (for the paste login), and the password in the desktop keyring.
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "cookies", "gzip"] }
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }

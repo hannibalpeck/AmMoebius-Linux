@@ -61,6 +61,8 @@ struct State {
     redo: Vec<UndoStep>,
     /// The server drawing's name, kept after a disconnect for the window title.
     server_name: Option<String>,
+    /// The name of an unsaved drawing that came from aSCIIaRENA.
+    suggested_name: Option<String>,
     server_address: Option<Address>,
     remote_users: BTreeMap<i64, RemoteUser>,
     pending_accent: Option<DeadKey>,
@@ -74,7 +76,12 @@ struct State {
 pub struct Editor {
     pub window: gtk::ApplicationWindow,
     canvas: gtk::DrawingArea,
-    scrolled: gtk::ScrolledWindow,
+    /// Scroll positions. The canvas is only as big as the window and draws the visible part: GTK can't draw a
+    /// widget taller than about 32,000 pixels (a drawing of 2,000+ rows).
+    hadj: gtk::Adjustment,
+    vadj: gtk::Adjustment,
+    hbar: gtk::Scrollbar,
+    vbar: gtk::Scrollbar,
     palette: gtk::DrawingArea,
     status: gtk::Label,
     st: RefCell<State>,
@@ -91,8 +98,15 @@ fn rgb(c: Rgb) -> (f64, f64, f64) {
 impl Editor {
     pub fn new(doc: TextDocument, path: Option<PathBuf>, connection: Option<Rc<Connection>>, welcome: Map<String, Value>) -> Rc<Editor> {
         let window = gtk::ApplicationWindow::builder().application(&app().gtk).show_menubar(true).build();
-        let canvas = gtk::DrawingArea::builder().focusable(true).can_focus(true).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
-        let scrolled = gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&canvas).build();
+        let canvas = gtk::DrawingArea::builder().focusable(true).can_focus(true).hexpand(true).vexpand(true).build();
+        let hadj = gtk::Adjustment::new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0);
+        let vadj = gtk::Adjustment::new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0);
+        let scrolled = gtk::Grid::new();
+        scrolled.attach(&canvas, 0, 0, 1, 1);
+        let vbar = gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&vadj));
+        let hbar = gtk::Scrollbar::new(gtk::Orientation::Horizontal, Some(&hadj));
+        scrolled.attach(&vbar, 1, 0, 1, 1);
+        scrolled.attach(&hbar, 0, 1, 1, 1);
         scrolled.add_css_class("ammoebius-canvas-background");
         let palette = gtk::DrawingArea::builder().content_height(34).content_width(PALETTE_MIN_WIDTH).halign(gtk::Align::Start).build();
         palette.set_margin_start(8);
@@ -116,7 +130,10 @@ impl Editor {
         let editor = Rc::new(Editor {
             window,
             canvas,
-            scrolled,
+            hadj,
+            vadj,
+            hbar,
+            vbar,
             palette,
             status,
             st: RefCell::new(State {
@@ -132,6 +149,7 @@ impl Editor {
                 undo: Vec::new(),
                 redo: Vec::new(),
                 server_name,
+                suggested_name: None,
                 server_address,
                 remote_users: BTreeMap::new(),
                 pending_accent: None,
@@ -195,17 +213,32 @@ impl Editor {
     /// A new, untouched window (replaced when you open a file).
     pub fn is_pristine(&self) -> bool {
         let s = self.st.borrow();
-        s.path.is_none() && !s.dirty && s.server_name.is_none()
+        s.path.is_none() && !s.dirty && s.server_name.is_none() && s.suggested_name.is_none()
+    }
+
+    /// A name for a drawing that isn't saved yet but came from somewhere (aSCIIaRENA): the window title and the
+    /// name Save As starts with.
+    pub fn set_suggested_name(&self, name: &str) {
+        self.st.borrow_mut().suggested_name = Some(name.to_string());
+        self.update_title();
+    }
+
+    /// The selection, if there is one.
+    pub fn selection(&self) -> Option<CellRect> {
+        self.st.borrow().selection
     }
 
     pub fn is_connected(&self) -> bool {
         self.connection.borrow().is_some()
     }
 
-    fn display_name(&self) -> String {
+    pub fn display_name(&self) -> String {
         let s = self.st.borrow();
         if let Some(p) = &s.path {
             return p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        }
+        if let Some(name) = &s.suggested_name {
+            return name.clone();
         }
         if let Some(name) = &s.server_name {
             return if self.is_connected() { name.clone() } else { format!("{name} (disconnected)") };
@@ -258,12 +291,35 @@ impl Editor {
         ((8 * s.zoom) as f64, (s.doc.font.height * s.zoom) as f64)
     }
 
-    fn update_canvas_size(&self) {
+    /// The drawing's size in pixels at the current zoom.
+    fn document_size(&self) -> (f64, f64) {
         let s = self.st.borrow();
-        self.canvas.set_content_width((s.doc.columns * 8 * s.zoom) as i32);
-        self.canvas.set_content_height((s.doc.rows * s.doc.font.height * s.zoom) as i32);
-        drop(s);
+        ((s.doc.columns * 8 * s.zoom) as f64, (s.doc.rows * s.doc.font.height * s.zoom) as f64)
+    }
+
+    /// The scroll ranges follow the drawing's size and the window's.
+    fn update_canvas_size(&self) {
+        let (w, h) = self.document_size();
+        let (vw, vh) = (self.canvas.width().max(1) as f64, self.canvas.height().max(1) as f64);
+        for (adj, bar, size, view) in [(&self.hadj, &self.hbar, w, vw), (&self.vadj, &self.vbar, h, vh)] {
+            adj.configure(adj.value().min((size - view).max(0.0)), 0.0, size.max(view), view / 10.0, view * 0.9, view);
+            // Scroll bars only when there's something to scroll.
+            let needed = size > view;
+            if bar.is_visible() != needed {
+                bar.set_visible(needed);
+            }
+        }
         self.canvas.queue_draw();
+    }
+
+    /// Where the drawing's top-left corner is on the canvas: centred when it's smaller than the window,
+    /// otherwise moved by the scroll position.
+    fn origin(&self) -> (f64, f64) {
+        let (w, h) = self.document_size();
+        let (vw, vh) = (self.canvas.width() as f64, self.canvas.height() as f64);
+        let ox = if w < vw { ((vw - w) / 2.0).floor() } else { -self.hadj.value().round() };
+        let oy = if h < vh { ((vh - h) / 2.0).floor() } else { -self.vadj.value().round() };
+        (ox, oy)
     }
 
     fn fit_window(&self) {
@@ -278,19 +334,13 @@ impl Editor {
 
     fn visible_rows(&self) -> usize {
         let (_, ch) = self.cell_size();
-        ((self.scrolled.height() as f64 / ch) as usize).max(1)
+        ((self.canvas.height() as f64 / ch) as usize).max(1)
     }
 
     fn scroll_to_cursor(&self) {
         let (cw, ch) = self.cell_size();
         let (x, y) = self.st.borrow().cursor;
-        // The canvas is centred when smaller than the window; scrolling only matters when it's bigger.
-        let offset_x = (self.scrolled.width() as f64 - self.canvas.width() as f64).max(0.0) / 2.0;
-        let offset_y = (self.scrolled.height() as f64 - self.canvas.height() as f64).max(0.0) / 2.0;
-        for (adj, pos, size) in [
-            (self.scrolled.hadjustment(), x as f64 * cw + offset_x, cw),
-            (self.scrolled.vadjustment(), y as f64 * ch + offset_y, ch),
-        ] {
+        for (adj, pos, size) in [(&self.hadj, x as f64 * cw, cw), (&self.vadj, y as f64 * ch, ch)] {
             let (value, page) = (adj.value(), adj.page_size());
             if pos < value {
                 adj.set_value(pos);
@@ -342,7 +392,7 @@ impl Editor {
         self.palette.queue_draw();
     }
 
-    fn show_error(&self, message: &str, detail: &str) {
+    pub fn show_error(&self, message: &str, detail: &str) {
         dialogs::message(&self.window, gtk::MessageType::Error, message, detail);
     }
 
@@ -368,6 +418,39 @@ impl Editor {
                 let _ = ed.draw_canvas(cr);
             }
         });
+        // A new window size: new scroll ranges.
+        let w = Rc::downgrade(self);
+        self.canvas.connect_resize(move |_, _, _| {
+            if let Some(ed) = w.upgrade() {
+                ed.update_canvas_size();
+            }
+        });
+        for adj in [&self.hadj, &self.vadj] {
+            let w = Rc::downgrade(self);
+            adj.connect_value_changed(move |_| {
+                if let Some(ed) = w.upgrade() {
+                    ed.canvas.queue_draw();
+                }
+            });
+        }
+        // The mouse wheel and touchpad scroll the drawing (Shift + wheel sideways), at GTK's own speed.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        let w = Rc::downgrade(self);
+        scroll.connect_scroll(move |c, dx, dy| {
+            let Some(ed) = w.upgrade() else { return glib::Propagation::Proceed };
+            let (mut dx, mut dy) = (dx, dy);
+            if c.current_event_state().contains(gdk::ModifierType::SHIFT_MASK) && dx == 0.0 {
+                (dx, dy) = (dy, 0.0);
+            }
+            for (adj, delta) in [(&ed.hadj, dx), (&ed.vadj, dy)] {
+                if delta != 0.0 {
+                    let step = adj.page_size().powf(2.0 / 3.0);
+                    adj.set_value((adj.value() + delta * step).clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)));
+                }
+            }
+            glib::Propagation::Stop
+        });
+        self.canvas.add_controller(scroll);
         let w = Rc::downgrade(self);
         self.palette.set_draw_func(move |_, cr, _, h| {
             if let Some(ed) = w.upgrade() {
@@ -377,6 +460,11 @@ impl Editor {
     }
 
     fn draw_canvas(&self, cr: &cairo::Context) -> Result<(), cairo::Error> {
+        // The background around the drawing, then the drawing at its place (centred or scrolled).
+        cr.set_source_rgb(0x1f as f64 / 255.0, 0x1f as f64 / 255.0, 0x1f as f64 / 255.0);
+        cr.paint()?;
+        let (ox, oy) = self.origin();
+        cr.translate(ox, oy);
         let s = self.st.borrow();
         let doc = &s.doc;
         let z = s.zoom as f64;
@@ -642,9 +730,11 @@ impl Editor {
         self.window.add_controller(amiga);
     }
 
+    /// The cell under a point on the canvas.
     fn cell_at(&self, x: f64, y: f64) -> (i64, i64) {
         let (cw, ch) = self.cell_size();
-        ((x / cw).floor() as i64, (y / ch).floor() as i64)
+        let (ox, oy) = self.origin();
+        (((x - ox) / cw).floor() as i64, ((y - oy) / ch).floor() as i64)
     }
 
     /// Right Alt + key: the Amiga Alt layer and dead keys. Also finishes a pending dead key.
@@ -1312,6 +1402,11 @@ impl Editor {
     }
 
     pub fn import_block(&self, block: CellBlock) {
+        self.insert_block(block, "file");
+    }
+
+    /// Inserts a whole drawing below the cursor's line (Import File Below Cursor, and logos from aSCIIaRENA).
+    pub fn insert_block(&self, block: CellBlock, what: &str) {
         if block.rows == 0 {
             return;
         }
@@ -1322,8 +1417,8 @@ impl Editor {
         self.replace_document(doc, Some((0, start)));
         if block.columns > columns {
             self.show_warning(
-                "Imported, with a warning",
-                &format!("The imported file is {} columns wide; everything past column {columns} was cut off.", block.columns),
+                if what == "file" { "Imported, with a warning" } else { "Inserted, with a warning" },
+                &format!("The {what} is {} columns wide; everything past column {columns} was cut off.", block.columns),
             );
         }
     }
@@ -1377,6 +1472,7 @@ impl Editor {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .or_else(|| s.server_address.as_ref().map(|a| if a.path.is_empty() { a.host.clone() } else { a.path.clone() }))
+                .or_else(|| s.suggested_name.clone())
                 .unwrap_or_else(|| "untitled".into())
         };
         let folder = self.path().and_then(|p| p.parent().map(Path::to_path_buf));
@@ -1857,8 +1953,9 @@ impl Editor {
 
     fn setup_actions(self: &Rc<Self>) {
         type Handler = fn(&Rc<Editor>);
-        let simple: [(&'static str, Handler); 21] = [
+        let simple: [(&'static str, Handler); 22] = [
             ("import", |ed| dialogs::import(ed)),
+            ("paste-to-arena", |ed| crate::arena::paste_dialog(ed)),
             ("save", |ed| ed.save(None)),
             ("save-as", |ed| ed.save_as(true, None)),
             ("save-without-sauce", |ed| ed.save_as(false, None)),
