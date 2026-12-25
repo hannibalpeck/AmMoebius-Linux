@@ -100,7 +100,7 @@ impl App {
             ("new-file-id", || app().new_document(45, 10)),
             ("open", || dialogs::open_files(app().front_window().as_ref())),
             ("connect", || dialogs::connect(app().front_window().as_ref())),
-            ("arena", || crate::arena::show(app().front_editor())),
+            ("arena", || crate::arena::show()),
             ("quit", || app().quit_all()),
             ("settings", || dialogs::settings(app().front_window().as_ref())),
             ("about", || dialogs::about(app().front_window().as_ref())),

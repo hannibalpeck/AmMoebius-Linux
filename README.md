@@ -54,7 +54,7 @@ Everything from the Mac version is here; the shortcuts use Ctrl where the Mac us
   with a year filter and sorting (top rated, most viewed, most downloaded, title, artist, crew, year); clicking the Title,
   Artist, Crew or Year heading sorts by it (artist, crew and year are sorted here, on up to 1,000 results). Collections
   open as their original files (ANSI colours, CP437, SAUCE); plain text without SAUCE gets its width and title, artist and
-  crew. Logos, with a preview, open or go into the front drawing below the cursor. Archives (LhA, zip) can't be opened.
+  crew. Archives (LhA, zip) can't be opened.
 - **Paste to aSCIIaRENA** (File): the selection or drawing on asciiarena.se/paste, as ANSI (with colours) or text, with a
   link to share. Needs an aSCIIaRENA account; the password can be kept in the desktop keyring (GNOME Keyring, KWallet...).
 - **Long drawings**: the canvas draws only the visible part, so drawings of any length show (GTK can't draw a widget

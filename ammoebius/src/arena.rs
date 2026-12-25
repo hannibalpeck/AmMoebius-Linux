@@ -1,5 +1,4 @@
-//! aSCIIaRENA (asciiarena.se): File → Open from aSCIIaRENA (search collections and logos, open one, or put a logo
-//! below the cursor) and File → Paste to aSCIIaRENA (the drawing on asciiarena.se/paste, with a link to share).
+//! aSCIIaRENA (asciiarena.se): File → Open from aSCIIaRENA (search collections and open one) and File → Paste to aSCIIaRENA (the drawing on asciiarena.se/paste, with a link to share).
 //! The same as the Mac version. The network runs on a thread; answers come back to the GTK main loop.
 
 use crate::app::app;
@@ -10,11 +9,11 @@ use gtk::{gdk, glib};
 use serde_json::Value;
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::Read;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use textmode::arena::{self, PasteOutcome, SITE};
-use textmode::{AnsiFormat, CellRect, FileFormat, Rgb, SauceRecord, WORKBENCH_BLUE};
+use textmode::{CellRect, FileFormat, SauceRecord};
 
 // MARK: - Network
 
@@ -71,7 +70,7 @@ fn get_bytes(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-// MARK: - Collections and logos
+// MARK: - Collections
 
 #[derive(Clone, Debug, Default)]
 struct Item {
@@ -83,11 +82,6 @@ struct Item {
     filesize: i64,
     artists: Vec<String>,
     crews: Vec<String>,
-    /// A logo's text (the API sends it with the logo).
-    text: String,
-    /// The collection a logo comes from.
-    collection: Option<String>,
-    html_url: Option<String>,
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -106,24 +100,6 @@ impl Item {
             filesize: d.get("filesize").and_then(Value::as_i64).unwrap_or(0),
             artists: strings(d.get("artists")),
             crews: strings(d.get("crews")),
-            html_url: d.get("html_url").and_then(Value::as_str).map(str::to_string),
-            ..Item::default()
-        }
-    }
-
-    fn logo(d: &Value) -> Item {
-        let s = |k: &str| d.get(k).and_then(Value::as_str).map(str::to_string);
-        let label = s("label").unwrap_or_default();
-        Item {
-            id: d.get("id").and_then(Value::as_i64).unwrap_or(0),
-            name: if label.is_empty() { "Logo".into() } else { label },
-            filename: s("filename").unwrap_or_default(),
-            artists: s("artist").into_iter().collect(),
-            crews: s("crew").into_iter().collect(),
-            text: s("text").unwrap_or_default(),
-            collection: s("colly_name"),
-            html_url: s("html_url"),
-            ..Item::default()
         }
     }
 
@@ -175,7 +151,6 @@ const LOCAL_SORT_LIMIT: usize = 1000;
 const COLUMN_WIDTHS: [i32; 5] = [0, 150, 150, 54, 64];
 
 struct State {
-    logos: bool,
     items: Vec<Item>,
     page: i64,
     pages: i64,
@@ -184,15 +159,11 @@ struct State {
     generation: u64,
     loading: bool,
     order: Order,
-    /// Logos come in the site's order until a heading is clicked.
-    logo_order: Option<Order>,
     opening: bool,
-    editor: Weak<Editor>,
 }
 
 pub struct ArenaWindow {
     window: gtk::Window,
-    logos: gtk::ToggleButton,
     search: gtk::SearchEntry,
     field: gtk::DropDown,
     year: gtk::Entry,
@@ -200,14 +171,10 @@ pub struct ArenaWindow {
     headings: Vec<gtk::Button>,
     list: gtk::ListBox,
     scroller: gtk::ScrolledWindow,
-    preview: gtk::Picture,
-    preview_box: gtk::ScrolledWindow,
     status: gtk::Label,
-    from: gtk::Label,
     note: gtk::Label,
     site: gtk::Button,
     cancel: gtk::Button,
-    insert: gtk::Button,
     open: gtk::Button,
     st: RefCell<State>,
     year_token: StdCell<u64>,
@@ -217,14 +184,13 @@ thread_local! {
     static WINDOW: RefCell<Option<Rc<ArenaWindow>>> = const { RefCell::new(None) };
 }
 
-/// File → Open from aSCIIaRENA. Logos go into `editor` (the drawing in front) with Insert Below Cursor.
-pub fn show(editor: Option<Rc<Editor>>) {
+/// File → Open from aSCIIaRENA.
+pub fn show() {
     let window = WINDOW.with(|w| w.borrow().clone()).unwrap_or_else(|| {
         let made = ArenaWindow::new();
         WINDOW.with(|w| *w.borrow_mut() = Some(made.clone()));
         made
     });
-    window.st.borrow_mut().editor = editor.as_ref().map(Rc::downgrade).unwrap_or_default();
     window.window.present();
     window.search.grab_focus();
     if window.st.borrow().items.is_empty() {
@@ -238,16 +204,6 @@ impl ArenaWindow {
     fn new() -> Rc<ArenaWindow> {
         let window = gtk::Window::builder().title("Open from aSCIIaRENA").default_width(820).default_height(600).build();
         window.set_hide_on_close(true);
-
-        let collections = gtk::ToggleButton::with_label("Collections");
-        let logos = gtk::ToggleButton::with_label("Logos");
-        logos.set_group(Some(&collections));
-        collections.set_active(true);
-        let kind = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        kind.add_css_class("linked");
-        kind.append(&collections);
-        kind.append(&logos);
-        kind.set_halign(gtk::Align::Start);
 
         let search = gtk::SearchEntry::builder().placeholder_text("Search collections").hexpand(true).build();
         let field = gtk::DropDown::from_strings(&["Title", "Artist", "Crew"]);
@@ -285,17 +241,8 @@ impl ArenaWindow {
         table.append(&scroller);
         let frame = gtk::Frame::builder().child(&table).vexpand(true).build();
 
-        let preview = gtk::Picture::builder().can_shrink(false).halign(gtk::Align::Start).valign(gtk::Align::Start).build();
-        let preview_box = gtk::ScrolledWindow::builder().child(&preview).min_content_height(210).max_content_height(210).build();
-        preview_box.set_visible(false);
-
         let status = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
         status.add_css_class("dim-label");
-        let from = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).hexpand(true).build();
-        from.add_css_class("dim-label");
-        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        status_row.append(&status);
-        status_row.append(&from);
         let note = gtk::Label::builder().xalign(0.0).wrap(true).build();
         note.add_css_class("warning");
         note.set_visible(false);
@@ -304,8 +251,6 @@ impl ArenaWindow {
         site.add_css_class("flat");
         site.set_visible(false);
         let cancel = gtk::Button::with_label("Cancel");
-        let insert = gtk::Button::with_label("Insert Below Cursor");
-        insert.set_visible(false);
         let open = gtk::Button::with_label("Open");
         open.add_css_class("suggested-action");
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -314,7 +259,6 @@ impl ArenaWindow {
         spacer.set_hexpand(true);
         buttons.append(&spacer);
         buttons.append(&cancel);
-        buttons.append(&insert);
         buttons.append(&open);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -324,18 +268,15 @@ impl ArenaWindow {
             m.set_margin_start(16);
             m.set_margin_end(16);
         }
-        content.append(&kind);
         content.append(&bar);
         content.append(&frame);
-        content.append(&preview_box);
-        content.append(&status_row);
+        content.append(&status);
         content.append(&note);
         content.append(&buttons);
         window.set_child(Some(&content));
 
         let this = Rc::new(ArenaWindow {
             window,
-            logos,
             search,
             field,
             year,
@@ -343,17 +284,12 @@ impl ArenaWindow {
             headings,
             list,
             scroller,
-            preview,
-            preview_box,
             status,
-            from,
             note,
             site,
             cancel,
-            insert,
             open,
             st: RefCell::new(State {
-                logos: false,
                 items: Vec::new(),
                 page: 0,
                 pages: 0,
@@ -361,9 +297,7 @@ impl ArenaWindow {
                 generation: 0,
                 loading: false,
                 order: Order::Rating,
-                logo_order: None,
                 opening: false,
-                editor: Weak::new(),
             }),
             year_token: StdCell::new(0),
         });
@@ -373,22 +307,6 @@ impl ArenaWindow {
     }
 
     fn connect(self: &Rc<Self>) {
-        let w = Rc::downgrade(self);
-        self.logos.connect_toggled(move |b| {
-            let Some(t) = w.upgrade() else { return };
-            let logos = b.is_active();
-            if logos == t.st.borrow().logos {
-                return;
-            }
-            t.st.borrow_mut().logos = logos;
-            t.search.set_placeholder_text(Some(if logos { "Search logos" } else { "Search collections" }));
-            t.year.set_visible(!logos);
-            t.sort.set_visible(!logos);
-            t.preview_box.set_visible(logos);
-            t.insert.set_visible(logos);
-            t.set_headings();
-            t.load(false);
-        });
         let w = Rc::downgrade(self);
         self.search.connect_search_changed(move |_| {
             if let Some(t) = w.upgrade() {
@@ -507,12 +425,6 @@ impl ArenaWindow {
                 t.open_selected();
             }
         });
-        let w = Rc::downgrade(self);
-        self.insert.connect_clicked(move |_| {
-            if let Some(t) = w.upgrade() {
-                t.insert_selected();
-            }
-        });
         let window = self.window.clone();
         self.cancel.connect_clicked(move |_| window.close());
         let keys = gtk::EventControllerKey::new();
@@ -527,28 +439,14 @@ impl ArenaWindow {
         self.window.add_controller(keys);
     }
 
-    fn current_order(&self) -> Option<Order> {
-        let s = self.st.borrow();
-        if s.logos {
-            s.logo_order
-        } else {
-            Some(s.order)
-        }
-    }
-
-    /// Titles of collections are sorted by the site, across all results; the rest are sorted here.
+    /// Titles are sorted by the site, across all results; artists, crews and years are sorted here.
     fn sorts_here(&self) -> bool {
-        match self.current_order() {
-            None => false,
-            Some(o) if self.st.borrow().logos => o != Order::Rating,
-            Some(o) => matches!(o, Order::Artist | Order::Crew | Order::Year),
-        }
+        matches!(self.st.borrow().order, Order::Artist | Order::Crew | Order::Year)
     }
 
     fn set_headings(&self) {
-        let logos = self.st.borrow().logos;
-        let names = if logos { ["Logo", "Artist", "Crew", "", "Rows"] } else { ["Title", "Artist", "Crew", "Year", "Size"] };
-        let sorted = self.current_order().and_then(Order::column);
+        let names = ["Title", "Artist", "Crew", "Year", "Size"];
+        let sorted = self.st.borrow().order.column();
         for (i, b) in self.headings.iter().enumerate() {
             let text = if sorted == Some(i) && !names[i].is_empty() { format!("{} \u{25B4}", names[i]) } else { names[i].to_string() };
             if let Some(l) = b.child().and_downcast::<gtk::Label>() {
@@ -560,18 +458,11 @@ impl ArenaWindow {
     /// Clicking Title, Artist, Crew or Year sorts by it: titles, artists and crews alphabetically, years low to high.
     fn heading_clicked(self: &Rc<Self>, column: usize) {
         let Some(order) = Order::ALL.iter().copied().find(|o| o.column() == Some(column)) else { return };
-        let logos = self.st.borrow().logos;
-        if logos {
-            if order == Order::Year {
-                return; // logos have no year
-            }
-            self.st.borrow_mut().logo_order = Some(order);
-        } else {
-            self.st.borrow_mut().order = order;
-            // Setting the list runs its own handler, which loads.
-            if self.sort.selected() as usize != Order::ALL.iter().position(|o| *o == order).unwrap_or(0) {
-                self.sort.set_selected(Order::ALL.iter().position(|o| *o == order).unwrap_or(0) as u32);
-            }
+        self.st.borrow_mut().order = order;
+        // Setting the list runs its own handler, which loads.
+        let index = Order::ALL.iter().position(|o| *o == order).unwrap_or(0);
+        if self.sort.selected() as usize != index {
+            self.sort.set_selected(index as u32);
         }
         self.set_headings();
         self.load(false);
@@ -610,38 +501,35 @@ impl ArenaWindow {
     /// Fetches the next page. When sorting here, it goes on until everything (or the limit) is in, then sorts.
     fn fetch_page(self: &Rc<Self>) {
         let here = self.sorts_here();
-        let (logos, page, order, generation) = {
+        let (page, order, generation) = {
             let mut s = self.st.borrow_mut();
             s.loading = true;
-            (s.logos, s.page, s.order, s.generation)
+            (s.page, s.order, s.generation)
         };
         let per_page = if here { 100 } else { PAGE_SIZE };
         let mut query = vec![("page".to_string(), (page + 1).to_string()), ("per_page".to_string(), per_page.to_string())];
         let mut year_filter = None;
-        if !logos {
-            let (key, direction) = match order {
-                Order::Rating => ("rating", "desc"),
-                Order::Views => ("views", "desc"),
-                Order::Downloads => ("downloads", "desc"),
-                _ => ("name", "asc"),
-            };
-            query.push(("sort".into(), key.into()));
-            query.push(("order".into(), direction.into()));
-            let y = self.year.text().trim().to_string();
-            if y.len() == 4 && y.parse::<u32>().is_ok() {
-                query.push(("year".into(), y.clone()));
-                year_filter = Some(y);
-            }
+        let (key, direction) = match order {
+            Order::Rating => ("rating", "desc"),
+            Order::Views => ("views", "desc"),
+            Order::Downloads => ("downloads", "desc"),
+            _ => ("name", "asc"),
+        };
+        query.push(("sort".into(), key.into()));
+        query.push(("order".into(), direction.into()));
+        let y = self.year.text().trim().to_string();
+        if y.len() == 4 && y.parse::<u32>().is_ok() {
+            query.push(("year".into(), y.clone()));
+            year_filter = Some(y);
         }
         let text = self.search.text().trim().to_string();
         if !text.is_empty() {
             let key = ["q", "artist", "crew"][(self.field.selected() as usize).min(2)];
             query.push((key.into(), text));
         }
-        let path = if logos { "/logos" } else { "/collys" };
         let w = Rc::downgrade(self);
         background(
-            move || get_json(path, &query),
+            move || get_json("/collys", &query),
             move |result| {
                 let Some(t) = w.upgrade() else { return };
                 if t.st.borrow().generation != generation {
@@ -652,11 +540,11 @@ impl ArenaWindow {
                     Ok(json) => json,
                     Err(e) => return t.set_status(&e),
                 };
-                let what = if logos { "logos" } else { "collections" };
+                let what = "collections";
                 let meta = &json["meta"];
                 let data: Vec<Item> = json["data"]
                     .as_array()
-                    .map(|a| a.iter().map(|d| if logos { Item::logo(d) } else { Item::collection(d) }).collect())
+                    .map(|a| a.iter().map(Item::collection).collect())
                     .unwrap_or_default();
                 let got = data.len();
                 {
@@ -705,7 +593,7 @@ impl ArenaWindow {
 
     /// Sorts the loaded results by the current order (for orders the API can't do).
     fn sort_here(&self) {
-        let Some(order) = self.current_order() else { return };
+        let order = self.st.borrow().order;
         let key = |item: &Item| -> String {
             match order {
                 Order::Artist => item.artists.join(", "),
@@ -730,10 +618,7 @@ impl ArenaWindow {
     }
 
     fn add_row(&self, item: &Item) {
-        let logos = self.st.borrow().logos;
-        let size = if logos {
-            item.text.lines().count().to_string()
-        } else if item.is_archive() {
+        let size = if item.is_archive() {
             "archive".into()
         } else if item.filesize < 1024 {
             format!("{} B", item.filesize)
@@ -760,7 +645,7 @@ impl ArenaWindow {
                 label.set_hexpand(true);
                 label.set_max_width_chars(1);
             }
-            if !self.can_open(item) {
+            if item.is_archive() {
                 label.add_css_class("dim-label");
             }
             row.append(&label);
@@ -768,12 +653,6 @@ impl ArenaWindow {
         self.list.append(&row);
     }
 
-    fn can_open(&self, item: &Item) -> bool {
-        if item.is_archive() {
-            return false;
-        }
-        !self.st.borrow().logos || !item.text.trim().is_empty()
-    }
 
     fn selected(&self) -> Option<Item> {
         let row = self.list.selected_row()?;
@@ -782,57 +661,25 @@ impl ArenaWindow {
 
     fn selected_changed(&self) {
         let item = self.selected();
-        let logos = self.st.borrow().logos;
         self.site.set_visible(item.is_some());
-        self.update_preview(item.as_ref());
-        let mut note = String::new();
-        if let Some(item) = &item {
-            let editor = self.st.borrow().editor.upgrade();
-            if item.is_archive() {
-                note = "This one is an archive (LhA or zip), which can't be opened here. You can get it on the site.".into();
-            } else if logos && !self.can_open(item) {
-                note = "aSCIIaRENA has no text for this logo.".into();
-            } else if logos && arena::is_pc(&item.kind, &item.text) && editor.map_or(false, |e| !e.doc().font.name.starts_with("IBM")) {
-                note = "This logo uses PC characters. Inserted in this drawing it needs an IBM font (Canvas \u{2192} Font).".into();
-            }
-        }
-        self.note.set_text(&note);
+        let note = if item.as_ref().map_or(false, Item::is_archive) {
+            "This one is an archive (LhA or zip), which can't be opened here. You can get it on the site."
+        } else {
+            ""
+        };
+        self.note.set_text(note);
         self.note.set_visible(!note.is_empty());
-        let from = if logos { item.as_ref().and_then(|i| i.collection.clone()).map(|c| format!("From \u{201C}{c}\u{201D}")).unwrap_or_default() } else { String::new() };
-        self.from.set_text(&from);
         self.update_buttons();
     }
 
     fn update_buttons(&self) {
         let item = self.selected();
-        let ok = item.as_ref().map_or(false, |i| self.can_open(i)) && !self.st.borrow().opening;
+        let ok = item.as_ref().map_or(false, |i| !i.is_archive()) && !self.st.borrow().opening;
         self.open.set_sensitive(ok);
-        let editor_open = self.st.borrow().editor.upgrade().is_some();
-        self.insert.set_sensitive(ok && self.st.borrow().logos && editor_open);
     }
 
     fn file_for(&self, item: &Item, text: &str) -> Vec<u8> {
-        let logos = self.st.borrow().logos;
-        arena::text_file(text, &item.name, &item.artists, &item.crews, &item.kind, logos)
-    }
-
-    /// The selected logo, drawn the same way as in the editor (Amiga Mode too).
-    fn update_preview(&self, item: Option<&Item>) {
-        let logos = self.st.borrow().logos;
-        let Some(item) = item.filter(|i| logos && self.can_open(i)) else {
-            self.preview.set_paintable(None::<&gdk::Paintable>);
-            return;
-        };
-        let doc = AnsiFormat::read(&self.file_for(item, &item.text));
-        let rows = doc.rows.min(400);
-        let image = if app().amiga_mode() {
-            textmode::render_workbench(&doc, WORKBENCH_BLUE, Rgb::BLACK, 0, 0, doc.columns, rows)
-        } else {
-            textmode::render(&doc, 0, 0, doc.columns, rows)
-        };
-        let bytes = glib::Bytes::from_owned(image.pixels);
-        let texture = gdk::MemoryTexture::new(image.width as i32, image.height as i32, gdk::MemoryFormat::R8g8b8, &bytes, image.width * 3);
-        self.preview.set_paintable(Some(&texture));
+        arena::text_file(text, &item.name, &item.artists, &item.crews, &item.kind, false)
     }
 
     fn view_on_site(&self) {
@@ -842,21 +689,14 @@ impl ArenaWindow {
             .bytes()
             .map(|b| if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
             .collect();
-        let place = if self.st.borrow().logos { item.html_url.as_deref().and_then(|u| u.rfind('#').map(|i| u[i..].to_string())).unwrap_or_default() } else { String::new() };
-        gtk::show_uri(Some(&self.window), &format!("{SITE}/release/{name}{place}"), gdk::CURRENT_TIME);
+        gtk::show_uri(Some(&self.window), &format!("{SITE}/release/{name}"), gdk::CURRENT_TIME);
     }
 
     /// Opens the selection as a new drawing.
     fn open_selected(self: &Rc<Self>) {
         let Some(item) = self.selected() else { return };
-        if !self.can_open(&item) || self.st.borrow().opening {
+        if item.is_archive() || self.st.borrow().opening {
             return;
-        }
-        if self.st.borrow().logos {
-            let clean: String = item.name.chars().filter(|c| c.is_alphanumeric() || " ._-".contains(*c)).collect();
-            let clean = clean.trim();
-            let name = format!("{}.txt", if clean.is_empty() { "logo".to_string() } else { clean.chars().take(40).collect() });
-            return self.finish_open(&self.file_for(&item, &item.text), &name, FileFormat::Ansi);
         }
         self.set_status(&format!("Opening {}\u{2026}", item.title()));
         self.st.borrow_mut().opening = true;
@@ -932,19 +772,6 @@ impl ArenaWindow {
             }
             Err(e) => self.set_status(&format!("Couldn't open {name}: {e}")),
         }
-    }
-
-    /// Puts the selected logo in the drawing that was in front, below the cursor's line.
-    fn insert_selected(&self) {
-        let Some(item) = self.selected() else { return };
-        let Some(editor) = self.st.borrow().editor.upgrade() else { return };
-        if !self.st.borrow().logos || !self.can_open(&item) {
-            return;
-        }
-        let doc = AnsiFormat::read(&self.file_for(&item, &item.text));
-        self.window.close();
-        editor.present();
-        editor.insert_block(doc.trimmed_block(), "logo");
     }
 }
 
