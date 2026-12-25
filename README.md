@@ -55,7 +55,7 @@ Everything from the Mac version is here; the shortcuts use Ctrl where the Mac us
 - **PNG**: the PNG image choice in Save As saves a picture of the whole drawing as shown, one pixel per font pixel.
 - **Open from aSCIIaRENA** (File, Ctrl+Shift+O): search [asciiarena.se](https://asciiarena.se) by title, artist or crew,
   with a year filter and sorting (top rated, most viewed, most downloaded, title, artist, crew, year); clicking the Title,
-  Artist, Crew or Year heading sorts by it (artist, crew and year are sorted here, on up to 1,000 results). Collections
+  Artist, Crew or Year heading sorts by it, clicking it again turns the order round (artist, crew and year are sorted here, on up to 1,000 results). Collections
   open as their original files (ANSI colours, CP437, SAUCE); plain text without SAUCE gets its width and title, artist and
   crew. Archives (LhA, zip) can't be opened.
 - **Paste to aSCIIaRENA** (File): the selection or drawing on asciiarena.se/paste, as ANSI (with colours) or text, with a

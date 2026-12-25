@@ -159,6 +159,8 @@ struct State {
     generation: u64,
     loading: bool,
     order: Order,
+    /// Clicking the heading that's already sorted turns the order round (Z to A, new to old).
+    descending: bool,
     opening: bool,
 }
 
@@ -297,6 +299,7 @@ impl ArenaWindow {
                 generation: 0,
                 loading: false,
                 order: Order::Rating,
+                descending: false,
                 opening: false,
             }),
             year_token: StdCell::new(0),
@@ -382,7 +385,11 @@ impl ArenaWindow {
             if t.st.borrow().order == order {
                 return;
             }
-            t.st.borrow_mut().order = order;
+            {
+                let mut s = t.st.borrow_mut();
+                s.order = order;
+                s.descending = false;
+            }
             t.set_headings();
             t.load(false);
         });
@@ -446,9 +453,12 @@ impl ArenaWindow {
 
     fn set_headings(&self) {
         let names = ["Title", "Artist", "Crew", "Year", "Size"];
-        let sorted = self.st.borrow().order.column();
+        let (sorted, down) = {
+            let s = self.st.borrow();
+            (s.order.column(), s.descending)
+        };
         for (i, b) in self.headings.iter().enumerate() {
-            let text = if sorted == Some(i) && !names[i].is_empty() { format!("{} \u{25B4}", names[i]) } else { names[i].to_string() };
+            let text = if sorted == Some(i) && !names[i].is_empty() { format!("{} {}", names[i], if down { '\u{25BE}' } else { '\u{25B4}' }) } else { names[i].to_string() };
             if let Some(l) = b.child().and_downcast::<gtk::Label>() {
                 l.set_text(&text);
             }
@@ -456,9 +466,14 @@ impl ArenaWindow {
     }
 
     /// Clicking Title, Artist, Crew or Year sorts by it: titles, artists and crews alphabetically, years low to high.
+    /// Clicking the same heading again turns the order round.
     fn heading_clicked(self: &Rc<Self>, column: usize) {
         let Some(order) = Order::ALL.iter().copied().find(|o| o.column() == Some(column)) else { return };
-        self.st.borrow_mut().order = order;
+        {
+            let mut s = self.st.borrow_mut();
+            s.descending = s.order == order && !s.descending;
+            s.order = order;
+        }
         // Setting the list runs its own handler, which loads.
         let index = Order::ALL.iter().position(|o| *o == order).unwrap_or(0);
         if self.sort.selected() as usize != index {
@@ -501,10 +516,10 @@ impl ArenaWindow {
     /// Fetches the next page. When sorting here, it goes on until everything (or the limit) is in, then sorts.
     fn fetch_page(self: &Rc<Self>) {
         let here = self.sorts_here();
-        let (page, order, generation) = {
+        let (page, order, descending, generation) = {
             let mut s = self.st.borrow_mut();
             s.loading = true;
-            (s.page, s.order, s.generation)
+            (s.page, s.order, s.descending, s.generation)
         };
         let per_page = if here { 100 } else { PAGE_SIZE };
         let mut query = vec![("page".to_string(), (page + 1).to_string()), ("per_page".to_string(), per_page.to_string())];
@@ -513,6 +528,7 @@ impl ArenaWindow {
             Order::Rating => ("rating", "desc"),
             Order::Views => ("views", "desc"),
             Order::Downloads => ("downloads", "desc"),
+            Order::Title if descending => ("name", "desc"),
             _ => ("name", "asc"),
         };
         query.push(("sort".into(), key.into()));
@@ -593,7 +609,10 @@ impl ArenaWindow {
 
     /// Sorts the loaded results by the current order (for orders the API can't do).
     fn sort_here(&self) {
-        let order = self.st.borrow().order;
+        let (order, down) = {
+            let s = self.st.borrow();
+            (s.order, s.descending)
+        };
         let key = |item: &Item| -> String {
             match order {
                 Order::Artist => item.artists.join(", "),
@@ -604,14 +623,14 @@ impl ArenaWindow {
         let mut s = self.st.borrow_mut();
         s.items.sort_by(|a, b| {
             let primary = if order == Order::Year {
-                // Low to high; unknown years at the end.
-                let ya = if a.year > 0 { a.year } else { i64::MAX };
-                let yb = if b.year > 0 { b.year } else { i64::MAX };
-                ya.cmp(&yb)
+                // Low to high (or high to low); unknown years at the end either way.
+                let years = if down { b.year.cmp(&a.year) } else { a.year.cmp(&b.year) };
+                (a.year <= 0).cmp(&(b.year <= 0)).then(years)
             } else {
                 let (ka, kb) = (key(a), key(b));
+                let keys = if down { kb.to_lowercase().cmp(&ka.to_lowercase()) } else { ka.to_lowercase().cmp(&kb.to_lowercase()) };
                 // Without an artist or crew at the end.
-                ka.is_empty().cmp(&kb.is_empty()).then_with(|| ka.to_lowercase().cmp(&kb.to_lowercase()))
+                ka.is_empty().cmp(&kb.is_empty()).then(keys)
             };
             primary.then_with(|| a.title().to_lowercase().cmp(&b.title().to_lowercase()))
         });
