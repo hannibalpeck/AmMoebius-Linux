@@ -9,6 +9,19 @@ with Linux keyboard conventions.
   (`textmode/tests/fixtures`), including byte-for-byte file writing.
 - `ammoebius/`: the GTK4 app.
 
+## Screenshots
+
+The drawings are Divine Stylers collections from [aSCIIaRENA](https://asciiarena.se): "Nova" by ne7 and
+"SYNTAX CYBER DISCO COOL" by Goto80.
+
+![Two drawings open, with the Tools window](screenshots/linux-editor.png)
+
+![Open from aSCIIaRENA: Divine Stylers collections, newest first](screenshots/linux-arena.png)
+
+![Amiga Mode: black text on Workbench blue](screenshots/linux-amiga-mode.png)
+
+![Paste to aSCIIaRENA](screenshots/linux-paste.png)
+
 ## Install
 
 Downloads (x86-64, needs GTK 4.6 or newer):
